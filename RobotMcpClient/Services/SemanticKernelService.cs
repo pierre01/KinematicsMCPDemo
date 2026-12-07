@@ -18,7 +18,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
     private const int MaxResponseTokens = 256;
     private const int HistoryTargetCount = 12;
     private const string RemoteModel = "gpt-5-mini";
-    private const string LocalModel = "qwen/qwen3.8-27b";
+    private const string LocalModel = "qwen/qwen4-35b-a3b";
     private const string Instructions =
         "Control the robot by calling the matching tool immediately. " +
         "Use millimeters, treat movement commands as relative deltas, and trust the tool result as the new absolute position. " +
