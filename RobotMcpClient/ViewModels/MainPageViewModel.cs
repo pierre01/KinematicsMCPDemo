@@ -17,17 +17,18 @@ public partial class MainPageViewModel : ObservableObject
                 "Retract arm by 2 inches",
                 "Retract arm by 2 inches and up by 24mm",
                 "Go backwards by 30 cm",
-                @"remember Square(U) is a function, the parameter U is a number in centimeters. 
-When I write this function (e.g. 'Square(15)'), execute the following actions in the following order:  
-1) Record current arm position,
-2) Retract arm by U,
-3) Record new arm position,
-4) Move right by U,
-5) Record new arm position, 
-6) Extend arm by U, 
-7) Record new arm Position, 
-8) move arm left by U, 
-9) Record new arm Position.",
+                @"Square(U) is a square whose side is U centimeters.
+When I ask for Square(U), do the following in order, converting centimeters to millimeters:
+- record the current arm position
+- retract the arm by U
+- record the new arm position
+- move right by U
+- record the new arm position
+- extend the arm by U
+- record the new arm position
+- move left by U
+- record the new arm position
+",
                 "Square(15)",
                 "Play",
                 "Go up by 10cm",
