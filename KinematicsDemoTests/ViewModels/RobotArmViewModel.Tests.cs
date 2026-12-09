@@ -261,6 +261,117 @@ public class RobotArmViewModelTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    public async Task PlayRecording_KeepsJointsContinuousAndReachesFinalPose(bool jointMode)
+    {
+        _robotArmViewModel.IsMovingOnJointsDelta = jointMode;
+        var grip = _robotArmViewModel.EffectorSegment.PointB;
+        var first = new MetaPoint(grip, 1, JointsLocks.None, 2, -4, 2, 0, 0, grip);
+        var last = new MetaPoint(grip, 1, JointsLocks.None, -2, 4, -2, 0, 0, grip);
+        _robotArmViewModel.RecordedMetaPoints.Add(first);
+        _robotArmViewModel.RecordedMetaPoints.Add(last);
+        double[] previous = [0, 0, 0];
+        int frames = 0;
+        _robotArmViewModel.Refresh += (_, args) =>
+        {
+            if (args.Point is not { } point) return;
+            double[] angles = [point.ShoulderAngle, point.ElbowAngle, point.WristAngle];
+            for (int i = 0; i < angles.Length; i++)
+            {
+                Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(angles[i] - previous[i])) <= 0.500001,
+                    $"Joint {i} snapped from {previous[i]} to {angles[i]}.");
+            }
+            Assert.AreEqual(point.ShoulderAngle, _robotArmViewModel.UpperArmSegment.RelativeAngle, 0.000001);
+            previous = angles;
+            frames++;
+        };
+
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+
+        Assert.IsTrue(frames > 2);
+        Assert.AreEqual(last.ShoulderAngle, previous[0], 0.000001);
+        Assert.AreEqual(last.ElbowAngle, previous[1], 0.000001);
+        Assert.AreEqual(last.WristAngle, previous[2], 0.000001);
+        Assert.IsFalse(_robotArmViewModel.IsPlaying);
+    }
+
+    [TestMethod]
+    public async Task PlayRecording_CartesianCorners_DoNotRestoreRecordedJointConfiguration()
+    {
+        // Both elbow configurations can reach each corner with a horizontal tool.
+        // Switching to the recorded configuration at a corner would sweep the tip
+        // away from the edge and back before it continues around the shape.
+        MetaPoint PoseAt(System.Windows.Point target, bool reverseElbow)
+        {
+            double x = target.X - 144;
+            double y = target.Y;
+            double elbow = Math.Acos((x * x + y * y - 225 * 225 - 210 * 210) / (2 * 225 * 210));
+            if (reverseElbow) elbow = -elbow;
+            double shoulder = Math.Atan2(y, x) - Math.Atan2(210 * Math.Sin(elbow), 225 + 210 * Math.Cos(elbow));
+            return new MetaPoint(target, 1, JointsLocks.None, KUtils.RadianToDegree(shoulder),
+                KUtils.RadianToDegree(elbow), KUtils.RadianToDegree(-shoulder - elbow), 0, 0, target);
+        }
+
+        System.Windows.Point[] corners = [new(474, 180), new(464, 180), new(464, 190), new(474, 190)];
+        var start = PoseAt(corners[0], false);
+        _robotArmViewModel.UpperArmSegment.Angle = KUtils.DegreeToRadian(start.ShoulderAngle);
+        _robotArmViewModel.ForearmSegment.Angle = KUtils.DegreeToRadian(start.ShoulderAngle + start.ElbowAngle);
+        _robotArmViewModel.EffectorSegment.Angle = 0;
+        _robotArmViewModel.UpperArmSegment.Update();
+        _robotArmViewModel.ForearmSegment.PointA = _robotArmViewModel.UpperArmSegment.PointB;
+        _robotArmViewModel.EffectorSegment.PointA = _robotArmViewModel.ForearmSegment.PointB;
+        _robotArmViewModel.RecordedMetaPoints.Add(start);
+        foreach (var corner in corners.Skip(1))
+            _robotArmViewModel.RecordedMetaPoints.Add(PoseAt(corner, true));
+        _robotArmViewModel.IsMovingOnJointsDelta = false;
+        double previousProgress = 0;
+        int frames = 0;
+        _robotArmViewModel.Refresh += (_, args) =>
+        {
+            if (args.Point is not { } point) return;
+            var tip = _robotArmViewModel.EffectorSegment.PointB;
+            Assert.IsTrue(KUtils.GetDistanceBetweenTwoPoints(tip, point.MousePoint) <= 1,
+                $"Tip left the shape: target={point.MousePoint}, actual={tip}.");
+            double progress = point.MousePoint.Y < 180.001 ? 474 - tip.X
+                : point.MousePoint.X < 464.001 ? 10 + tip.Y - 180 : 20 + tip.X - 464;
+            Assert.IsTrue(progress >= previousProgress - 0.1,
+                $"Tip reversed along the shape: {previousProgress} -> {progress}.");
+            previousProgress = progress;
+            frames++;
+        };
+
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+
+        Assert.IsTrue(frames > 10);
+        Assert.IsTrue(KUtils.GetDistanceBetweenTwoPoints(corners[^1], _robotArmViewModel.EffectorSegment.PointB) <= 1);
+        Assert.IsFalse(_robotArmViewModel.IsPlaying);
+    }
+
+    [TestMethod]
+    public async Task PlayRecording_SinglePointAcrossAngleBoundary_TakesShortRoute()
+    {
+        _robotArmViewModel.EffectorSegment.Angle = KUtils.DegreeToRadian(179);
+        _robotArmViewModel.EffectorSegment.Update();
+        var grip = _robotArmViewModel.EffectorSegment.PointB;
+        _robotArmViewModel.RecordedMetaPoints.Add(new MetaPoint(grip, 1, JointsLocks.None,
+            0, 0, -179, 0, 0, grip));
+        int frames = 0;
+        double previous = 179;
+        _robotArmViewModel.Refresh += (_, args) =>
+        {
+            if (args.Point is not { } point) return;
+            Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(point.WristAngle - previous)) <= 0.500001);
+            previous = point.WristAngle;
+            frames++;
+        };
+
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+
+        Assert.AreEqual(4, frames);
+        Assert.AreEqual(-179, previous, 0.000001);
+    }
+
+    [TestMethod]
     public async Task PlayRecording_EmitsMultipleAnimationFrames()
     {
         var frameCount = 0;

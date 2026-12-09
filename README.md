@@ -25,7 +25,7 @@ Run the tests with `dotnet test KinematicsDemoTests/KinematicsDemoTests.csproj`.
 * SkiaSharp for the overlay kinematic graphics
 * **The MCP server is started at the begining of the WPF app**
 * MAUI for the mobile client
-* Microsoft Agent Framework in the MAUI client, using the official MCP .NET client over Streamable HTTP to expose robot commands to an OpenAI-compatible model
+* **Microsoft Agent Framework** in the MAUI client, using the official MCP .NET client over Streamable HTTP to expose robot commands to an OpenAI-compatible model
 
 
 

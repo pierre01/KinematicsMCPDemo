@@ -18,7 +18,6 @@ public partial class RobotWindow : Window
 {
     private RobotArmViewModel _robotViewModel;
     private Point _mousePointOld = RobotArmViewModel.DefaultRandomPoint;
-    private MetaPoint? _activePoint;
     private readonly RobotPerspectiveRenderer _perspectiveRenderer = new();
 
     /// <summary>
@@ -40,7 +39,9 @@ public partial class RobotWindow : Window
     {
         if (args.Point != null)
         {
-            _activePoint = args.Point;
+            // Playback already applied this pose; do not solve it again after stopping.
+            _mousePointOld = _robotViewModel.MousePoint;
+            _robotViewModel.LastSurfacePoint = _mousePointOld;
         }
 
         Robot3DSurface.InvalidateVisual();
@@ -94,7 +95,8 @@ public partial class RobotWindow : Window
         // if we play, draw the active point in the path instead of following the mouse
         if (_robotViewModel.IsPlaying)
         {
-            DrawActivePoint(canvas);
+            _mousePointOld = _robotViewModel.MousePoint;
+            _robotViewModel.LastSurfacePoint = _mousePointOld;
             _perspectiveRenderer.Draw(canvas, info, _robotViewModel);
             return;
         }
@@ -131,9 +133,9 @@ public partial class RobotWindow : Window
                     new Point(_robotViewModel.MousePoint.X, _robotViewModel.MousePoint.Y), 
                     1, // speed (not used)
                     angleLock, 
-                    _robotViewModel.UpperArmSegment.Angle, 
-                    _robotViewModel.ForearmSegment.Angle, 
-                    _robotViewModel.EffectorSegment.Angle, 
+                    KUtils.NormalizeAngle(_robotViewModel.UpperArmSegment.RelativeAngle),
+                    KUtils.NormalizeAngle(_robotViewModel.ForearmSegment.RelativeAngle),
+                    KUtils.NormalizeAngle(_robotViewModel.EffectorSegment.RelativeAngle),
                     _robotViewModel.ArmHeightPosition, 
                     _robotViewModel.ArmRailPosition, 
                     _robotViewModel.EffectorSegment.PointB));
@@ -145,41 +147,6 @@ public partial class RobotWindow : Window
 
         DrawGraphicDetails(canvas, rc);
         _perspectiveRenderer.Draw(canvas, info, _robotViewModel);
-    }
-
-    /// <summary>
-    /// Draw the active point in the recorded list of arm positions 
-    /// This is used when playing the recorded arm movement (joint angles)  
-    /// </summary>
-    /// <param name="canvas">Canvas to draw on</param>
-    private void DrawActivePoint(SKCanvas canvas)
-    {
-        if (_activePoint is not { } activePoint)
-        {
-            return;
-        }
-
-        _robotViewModel.UpperArmSegment.Angle = KUtils.DegreeToRadian(activePoint.ShoulderAngle);
-        _robotViewModel.ForearmSegment.Angle = KUtils.DegreeToRadian(activePoint.ShoulderAngle + activePoint.ElbowAngle);
-        _robotViewModel.EffectorSegment.Angle = KUtils.DegreeToRadian(activePoint.ShoulderAngle + activePoint.ElbowAngle + activePoint.WristAngle);
-        _robotViewModel.UpperArmSegment.Update();
-        _robotViewModel.ForearmSegment.Update();
-        _robotViewModel.EffectorSegment.Update();
-        _robotViewModel.UpperArmSegment.RelativeAngle = activePoint.ShoulderAngle;
-        _robotViewModel.ForearmSegment.RelativeAngle = activePoint.ElbowAngle;
-        _robotViewModel.EffectorSegment.RelativeAngle = activePoint.WristAngle;
-
-        // Stick the arm to the base and put the arm back together
-        _robotViewModel.UpperArmSegment.PointA = _robotViewModel.RobotArmOriginPosition;
-        _robotViewModel.ForearmSegment.PointA = _robotViewModel.UpperArmSegment.PointB;
-        _robotViewModel.EffectorSegment.PointA = _robotViewModel.ForearmSegment.PointB;
-
-        if (_robotViewModel.IsShowingDetails)
-        {
-            _robotViewModel.UpperArmSegment.Draw(canvas, SkiaColors.UpperArmPaint1, SkiaColors.JointPaint1, activePoint.JointsLocks.HasFlag(JointsLocks.Shoulder));
-            _robotViewModel.ForearmSegment.Draw(canvas,  SkiaColors.ForearmPaint1,  SkiaColors.JointPaint1, activePoint.JointsLocks.HasFlag(JointsLocks.Elbow));
-            _robotViewModel.EffectorSegment.Draw(canvas, SkiaColors.EffectorPaint1, SkiaColors.JointPaint1, activePoint.JointsLocks.HasFlag(JointsLocks.Wrist), activePoint.JointsLocks.HasFlag(JointsLocks.EffectorGrip));
-        }
     }
 
     protected override void OnActivated(EventArgs e)

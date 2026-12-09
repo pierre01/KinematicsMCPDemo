@@ -703,65 +703,43 @@ public partial class RobotArmViewModel : ObservableObject
         _playbackIndex = 0;
         List<MetaPoint> playbackPoints = new List<MetaPoint>();
 
-        // for each successive pair of points in the list, calculate the distance between them and the number of steps required to get there
-        // then create a list of points in between the two points
-        // then add the list of points to the playback list
-        for (int i = 0; i < RecordedMetaPoints.Points.Count - 1; i++)
+        if (RecordedMetaPoints.Points.Count > 0)
         {
-            // Check if the arm is following a straight line (no joint is locked at anytime)
-            bool isFollowingEffectorLine = false;
+            var current = new MetaPoint(EffectorSegment.PointB, 1, JointsLocks.None,
+                KUtils.RadianToDegree(UpperArmSegment.Angle),
+                KUtils.RadianToDegree(ForearmSegment.Angle - UpperArmSegment.Angle),
+                KUtils.RadianToDegree(EffectorSegment.Angle - ForearmSegment.Angle),
+                ArmHeightPosition, ArmRailPosition, EffectorSegment.PointB);
+            AppendJointFrames(playbackPoints, current, RecordedMetaPoints.Points[0]);
 
-            //  Debug.WriteLine($"Origin: Shoulder {RecordedMetaPoints.Points[i].ShoulderAngle} elbow: {RecordedMetaPoints.Points[i].ElbowAngle} wrist: {RecordedMetaPoints.Points[i].WristAngle}");
-            // remove abs because it gives the direction of the angle
-
-            // TODO: instead of moving the joints, but this may cause unwanted movements
-            // let's move the end effector as close as possible between the two points
-            // then calculate the angles to get there
-            // THE MAIN CHALLENGE HERE IS WHEN THE EFFECTOR HAS TO MOVE IN A CIRCLE around a point
-            if (RecordedMetaPoints.Points[i].JointsLocks == JointsLocks.None)
+            for (int i = 0; i < RecordedMetaPoints.Points.Count - 1; i++)
             {
-                // no joint is locked, we will try to follow the straight line between 2 recorded points by calculating
-                // the closest kinematic point to the point on the line 
-                isFollowingEffectorLine = true;
-            }
-
-            if (!isFollowingEffectorLine || IsMovingOnJointsDelta) // isFollowingEffectorLine == false or articulating the joints
-            {
-                var shoulderAngleDistance = KUtils.GetAngleInBetweenAandB(RecordedMetaPoints.Points[i].ShoulderAngle, RecordedMetaPoints.Points[i + 1].ShoulderAngle);
-                var elbowAngleDistance = KUtils.GetAngleInBetweenAandB(RecordedMetaPoints.Points[i].ElbowAngle, RecordedMetaPoints.Points[i + 1].ElbowAngle);
-                var wristAngleDistance = KUtils.GetAngleInBetweenAandB(RecordedMetaPoints.Points[i].WristAngle, RecordedMetaPoints.Points[i + 1].WristAngle);
-                var shoulderSteps = (int)(shoulderAngleDistance * 2);
-                var elbowSteps = (int)(elbowAngleDistance * 2);
-                var wristSteps = (int)(wristAngleDistance * 2);
-                int maxSteps = (int)KUtils.GetDistanceBetweenTwoPoints(RecordedMetaPoints.Points[i].MousePoint, RecordedMetaPoints.Points[i + 1].MousePoint);
-
-                //var maxSteps = Math.Max(Math.Max(Math.Abs(shoulderSteps), Math.Abs(elbowSteps)), Math.Abs(wristSteps));
-                var shoulderPoints = KUtils.GetAnglesInBetweenTwoAngles(RecordedMetaPoints.Points[i].ShoulderAngle, RecordedMetaPoints.Points[i + 1].ShoulderAngle, maxSteps);
-                var elbowPoints = KUtils.GetAnglesInBetweenTwoAngles(RecordedMetaPoints.Points[i].ElbowAngle, RecordedMetaPoints.Points[i + 1].ElbowAngle, maxSteps);
-                var wristPoints = KUtils.GetAnglesInBetweenTwoAngles(RecordedMetaPoints.Points[i].WristAngle, RecordedMetaPoints.Points[i + 1].WristAngle, maxSteps);
-                for (int j = 0; j < maxSteps; j++)
+                var from = RecordedMetaPoints.Points[i];
+                var to = RecordedMetaPoints.Points[i + 1];
+                if (from.JointsLocks != JointsLocks.None || IsMovingOnJointsDelta)
                 {
-                    playbackPoints.Add(new MetaPoint(RecordedMetaPoints.Points[i].MousePoint, j == 0 ? 1 : 2, RecordedMetaPoints.Points[i].JointsLocks, shoulderPoints[j], elbowPoints[j], wristPoints[j], 0, 0, RecordedMetaPoints.Points[i].EffectorGripPoint));
-
-                    //Debug.WriteLine($"Shoulder: {shoulderPoints[j]} elbow: {elbowPoints[j]} wrist: {wristPoints[j]}");
+                    AppendJointFrames(playbackPoints, playbackPoints[^1], to);
+                    continue;
                 }
 
-                var lastPoint = playbackPoints[playbackPoints.Count - 1];
-            }
-            else// isFollowingEffectorLine == true or IsMovingOnJointsDelta == false
-            {
-                // Set points based on the recorded points kinematics calculations
-                double distance = KUtils.GetDistanceBetweenTwoPoints(RecordedMetaPoints.Points[i].MousePoint, RecordedMetaPoints.Points[i + 1].MousePoint);
-                var pts = KUtils.GetPointsInBetweenTwoPoints(RecordedMetaPoints.Points[i].MousePoint, RecordedMetaPoints.Points[i + 1].MousePoint, (int)distance);
-                for (int j = 0; j < pts.Count; j++)
+                // Seed each solve from the preceding frame, preserving the arm's configuration.
+                int steps = Math.Max(1, (int)Math.Ceiling(
+                    KUtils.GetDistanceBetweenTwoPoints(from.MousePoint, to.MousePoint)));
+                for (int j = 1; j <= steps; j++)
                 {
-                    playbackPoints.Add(CreateMetaPointFromKinematics(Precision, pts[j]));
-
-                    //Debug.WriteLine($"Shoulder: {shoulderPoints[j]} elbow: {elbowPoints[j]} wrist: {wristPoints[j]}");
+                    double t = (double)j / steps;
+                    var target = from.MousePoint + ((to.MousePoint - from.MousePoint) * t);
+                    var previous = playbackPoints[^1];
+                    var next = CreateMetaPointFromKinematics(Precision, target, previous);
+                    next.ZPosition = from.ZPosition + ((to.ZPosition - from.ZPosition) * t);
+                    next.RailPosition = from.RailPosition + ((to.RailPosition - from.RailPosition) * t);
+                    AppendJointFrames(playbackPoints, previous, next);
                 }
-            }
 
-            //Debug.WriteLine($"Last shoulder: {lastPoint.ShoulderAngle} elbow: {lastPoint.ElbowAngle} wrist: {lastPoint.WristAngle}");                                                                                                                                                                                                                                                                                                                                             
+                // Continue from the solved pose at the corner. Restoring its recorded
+                // joint angles would sweep the tip off the path and back before the
+                // next edge, since several joint configurations can reach one point.
+            }
         }
 
         _tokenSource?.Dispose();
@@ -772,6 +750,8 @@ public partial class RobotArmViewModel : ObservableObject
             while (_playbackIndex < playbackPoints.Count && IsPlaying)
             {
                 var point = playbackPoints[_playbackIndex];
+                ApplyPlaybackPose(point);
+                IsMousePointInRobotCoordinates = true;
                 MousePoint = point.MousePoint;
                 IsWristLocked = point.JointsLocks.HasFlag(JointsLocks.Wrist);
                 IsElbowLocked = point.JointsLocks.HasFlag(JointsLocks.Elbow);
@@ -796,6 +776,47 @@ public partial class RobotArmViewModel : ObservableObject
             IsPlaying = false;
             _playbackIndex = 0;
         }
+    }
+
+    // Bound angular motion even when two poses have the same gripper position.
+    private static void AppendJointFrames(List<MetaPoint> frames, MetaPoint from, MetaPoint to)
+    {
+        double shoulder = KUtils.NormalizeAngle(to.ShoulderAngle - from.ShoulderAngle);
+        double elbow = KUtils.NormalizeAngle(to.ElbowAngle - from.ElbowAngle);
+        double wrist = KUtils.NormalizeAngle(to.WristAngle - from.WristAngle);
+        double maxAngle = Math.Max(Math.Abs(shoulder), Math.Max(Math.Abs(elbow), Math.Abs(wrist)));
+        double travel = Math.Max(KUtils.GetDistanceBetweenTwoPoints(from.MousePoint, to.MousePoint),
+            Math.Max(Math.Abs(to.ZPosition - from.ZPosition), Math.Abs(to.RailPosition - from.RailPosition)));
+        int steps = Math.Max(1, (int)Math.Ceiling(Math.Max(maxAngle * 2, travel)));
+        for (int i = 1; i <= steps; i++)
+        {
+            double t = (double)i / steps;
+            frames.Add(new MetaPoint(from.MousePoint + ((to.MousePoint - from.MousePoint) * t),
+                to.Speed, to.JointsLocks,
+                KUtils.NormalizeAngle(from.ShoulderAngle + (shoulder * t)),
+                KUtils.NormalizeAngle(from.ElbowAngle + (elbow * t)),
+                KUtils.NormalizeAngle(from.WristAngle + (wrist * t)),
+                from.ZPosition + ((to.ZPosition - from.ZPosition) * t),
+                from.RailPosition + ((to.RailPosition - from.RailPosition) * t), to.EffectorGripPoint));
+        }
+    }
+
+    private void ApplyPlaybackPose(MetaPoint point)
+    {
+        // Recorded angles are authoritative while rebuilding the chain.
+        EffectorSegment.IsPointBLocked = false;
+        ArmHeightPosition = point.ZPosition;
+        ArmRailPosition = point.RailPosition;
+        UpperArmSegment.Angle = KUtils.DegreeToRadian(point.ShoulderAngle);
+        ForearmSegment.Angle = KUtils.DegreeToRadian(point.ShoulderAngle + point.ElbowAngle);
+        EffectorSegment.Angle = KUtils.DegreeToRadian(point.ShoulderAngle + point.ElbowAngle + point.WristAngle);
+        UpperArmSegment.RelativeAngle = point.ShoulderAngle;
+        ForearmSegment.RelativeAngle = point.ElbowAngle;
+        EffectorSegment.RelativeAngle = point.WristAngle;
+        UpperArmSegment.PointA = RobotArmOriginPosition;
+        ForearmSegment.PointA = UpperArmSegment.PointB;
+        EffectorSegment.PointA = ForearmSegment.PointB;
+        EffectorSegment.IsPointBLocked = point.JointsLocks.HasFlag(JointsLocks.EffectorGrip);
     }
 
     /// <summary>
@@ -1240,9 +1261,25 @@ public partial class RobotArmViewModel : ObservableObject
     /// <returns>MetaPoint</returns>
     public MetaPoint CreateMetaPointFromKinematics(double deltaTolerance, Point pointToFollow )
     {
+        return CreateMetaPointFromKinematics(deltaTolerance, pointToFollow, null);
+    }
+
+    private MetaPoint CreateMetaPointFromKinematics(double deltaTolerance, Point pointToFollow, MetaPoint? seed)
+    {
         var effectorSegment = new Segment(EffectorSegment);
         var forearmSegment = new Segment(ForearmSegment);
         var upperArmSegment = new Segment(UpperArmSegment);
+        var origin = RobotArmOriginPosition;
+        if (seed != null)
+        {
+            origin = new Point(seed.RailPosition, seed.ZPosition);
+            upperArmSegment.Angle = KUtils.DegreeToRadian(seed.ShoulderAngle);
+            forearmSegment.Angle = KUtils.DegreeToRadian(seed.ShoulderAngle + seed.ElbowAngle);
+            effectorSegment.Angle = KUtils.DegreeToRadian(seed.ShoulderAngle + seed.ElbowAngle + seed.WristAngle);
+            upperArmSegment.PointA = origin;
+            forearmSegment.PointA = upperArmSegment.PointB;
+            effectorSegment.PointA = forearmSegment.PointB;
+        }
 
         // ---- Inverse kinematics Loop ----
         for (int i = 0; i < AdjustIterations; i++) //  iterations to make it closer to the goal
@@ -1259,7 +1296,7 @@ public partial class RobotArmViewModel : ObservableObject
 
             // Stick the arm to the base and put the arm back together
             // .....Singing The Skeleton Dance song....
-            upperArmSegment.PointA = RobotArmOriginPosition;
+            upperArmSegment.PointA = origin;
             forearmSegment.PointA = upperArmSegment.PointB;
             effectorSegment.PointA = forearmSegment.PointB;
 
