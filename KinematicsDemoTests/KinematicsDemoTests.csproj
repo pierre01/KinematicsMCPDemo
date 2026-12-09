@@ -19,6 +19,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\KinematicsDemo\KinematicsDemo.csproj" />
+    <!-- Exercise the platform-independent client guard without loading the MAUI application. -->
+    <Compile Include="..\RobotMcpClient\Services\ToolCallGuard.cs" Link="Services\ToolCallGuard.cs" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="Images\" />

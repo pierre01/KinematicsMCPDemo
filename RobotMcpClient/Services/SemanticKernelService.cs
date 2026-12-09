@@ -20,14 +20,14 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
     private const string RemoteModel = "gpt-5-mini";
     private const string LocalModel = "qwen/qwen4-35b-a3b";
     private const string Instructions =
-        "Control the robot by calling the matching tool immediately. " +
-        "Use millimeters, treat movement commands as relative deltas, and trust the tool result as the new absolute position. " +
-        "For left movement always call MoveLeft with a positive distance. For right movement always call MoveRight with a positive distance. " +
-        "Do not use the signed lateral parameter of MoveBy for left or right requests. " +
-        "Execute every requested step exactly once. Multi-step instructions may use multiple tool calls in their stated order. " +
-        "Do not immediately repeat an identical tool call unless the user explicitly requested consecutive repetition. " +
-        "When the user says 'again', repeat the most recent requested action exactly once with the same arguments. " +
-        "Do not reconstruct or debate prior coordinates. Keep the final response to one short sentence.";
+        "Use robot tools to carry out clear requests; ask a short clarification question when the action or required arguments are unclear. " +
+        "Use millimeters. Relative movements use deltas; MoveTo uses absolute coordinates. Tool results report the reached absolute position. " +
+        "For relative left or right movement, use MoveLeft or MoveRight with a positive distance, rather than MoveBy's lateral parameter. " +
+        "Perform requested steps in order, once per step. Identical calls are allowed when the user requests repeated steps. " +
+        "After a successful step, continue only with remaining requested steps; do not repeat a completed step or retry a failed movement automatically. " +
+        "'Again' means repeat only the most recent successfully completed step with the same arguments once; ask if that step is unavailable or ambiguous. " +
+        "Use GetLastCoordinates when the current position is needed. Report tool errors or incomplete movement honestly, and never claim an action occurred without a successful tool result. " +
+        "Keep replies brief.";
 
     private static readonly string McpUrl = NormalizeMcpUrl(
         Environment.GetEnvironmentVariable("MCP_URL") ??
@@ -40,7 +40,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
     private int _totalTokens;
     private long _toolTimeMs;
     private int _toolCallCount;
-    private string? _previousToolCall;
+    private readonly ToolCallGuard _toolCallGuard = new();
 
     public async Task InitializeKernelAndPluginAsync()
     {
@@ -68,7 +68,8 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
             {
                 Instructions = Instructions,
                 MaxOutputTokens = MaxResponseTokens,
-                ToolMode = ChatToolMode.RequireAny,
+                ToolMode = ChatToolMode.Auto,
+                AllowMultipleToolCalls = false,
                 Tools = [.. mcpTools.Cast<AITool>()],
             },
 #pragma warning disable MEAI001 // The framework's built-in count reducer is the direct replacement for SK truncation.
@@ -98,7 +99,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
 
         try
         {
-            _previousToolCall = null;
+            _toolCallGuard.Clear();
             _toolTimeMs = 0;
             _toolCallCount = 0;
             var stopwatch = Stopwatch.StartNew();
@@ -113,29 +114,6 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
                 ? firstTotal
                 : inputTokens + outputTokens;
 
-            if (_toolCallCount == 0)
-            {
-                // Some local models occasionally ignore tool_choice=required and emit a
-                // narrative answer. Retry once in a clean session so that narrative is
-                // neither trusted nor retained in subsequent conversation history.
-                _session = await _agent.CreateSessionAsync(cancellationToken).ConfigureAwait(false);
-                result = await _agent.RunAsync(
-                    $"Invoke the appropriate robot function now. Do not answer with text before calling it. User request: {prompt}",
-                    _session,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
-
-                inputTokens += ToInt32(result.Usage?.InputTokenCount);
-                outputTokens += ToInt32(result.Usage?.OutputTokenCount);
-                requestTokens += ToInt32(result.Usage?.TotalTokenCount) is var retryTotal && retryTotal > 0
-                    ? retryTotal
-                    : ToInt32(result.Usage?.InputTokenCount) + ToInt32(result.Usage?.OutputTokenCount);
-
-                if (_toolCallCount == 0)
-                {
-                    _session = await _agent.CreateSessionAsync(cancellationToken).ConfigureAwait(false);
-                }
-            }
-
             stopwatch.Stop();
 
             _totalTokens += requestTokens;
@@ -143,10 +121,10 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
 
             return new KernelPluginResult
             {
-                IsSuccess = _toolCallCount > 0,
+                IsSuccess = !string.IsNullOrWhiteSpace(result.Text) || _toolCallCount > 0,
                 Result = _toolCallCount > 0
-                    ? result.Text
-                    : "No robot function was called, so no movement was performed.",
+                    ? (string.IsNullOrWhiteSpace(result.Text) ? "Robot tool call completed." : result.Text)
+                    : $"No robot function was called. {result.Text}".TrimEnd(),
                 InputTokens = inputTokens,
                 OutputTokens = outputTokens,
                 RequestTokens = requestTokens,
@@ -181,20 +159,24 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
         GC.SuppressFinalize(this);
     }
 
-    private async ValueTask<object?> TraceAndGuardToolCallAsync(
+    private ValueTask<object?> TraceAndGuardToolCallAsync(
         AIAgent agent,
         FunctionInvocationContext context,
         Func<FunctionInvocationContext, CancellationToken, ValueTask<object?>> next,
         CancellationToken cancellationToken)
     {
-        var signature = $"{context.Function.Name}|{string.Join("|", context.Arguments.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}"))}";
-        if (string.Equals(_previousToolCall, signature, StringComparison.Ordinal))
-        {
-            Debug.WriteLine($"Blocked duplicate tool call {context.Function.Name}.");
-            return "Skipped duplicate: this exact tool call was already executed immediately before this call.";
-        }
+        // Deduplicate delivery of the same call, not separate requested steps that
+        // happen to use the same function and arguments. Reuse the original result.
+        return new ValueTask<object?>(_toolCallGuard.InvokeAsync(
+            context.CallContent.CallId,
+            () => InvokeToolAsync(context, next, cancellationToken)));
+    }
 
-        _previousToolCall = signature;
+    private async Task<object?> InvokeToolAsync(
+        FunctionInvocationContext context,
+        Func<FunctionInvocationContext, CancellationToken, ValueTask<object?>> next,
+        CancellationToken cancellationToken)
+    {
         _toolCallCount++;
         var stopwatch = Stopwatch.StartNew();
         try

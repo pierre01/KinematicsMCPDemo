@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RobotMcpClient.Services.Interfaces;
 using System.Globalization;
-using System.Runtime.CompilerServices;
+using System.Diagnostics;
 
 namespace RobotMcpClient.ViewModels;
 
@@ -46,7 +46,7 @@ When I ask for Square(U), do the following in order, converting centimeters to m
 
     private bool _isListening = false;
     private bool _isSpeechEnabled = false;
-    private ConfiguredTaskAwaitable _avaitingTask;
+    private bool _isInitialized;
 
     public MainPageViewModel(ISpeechToText speechToText, IDialogService dialogService, ISemanticKernelService semanticKernelService)
     {
@@ -54,12 +54,25 @@ When I ask for Square(U), do the following in order, converting centimeters to m
         _dialogService = dialogService;
         _semanticKernelService = semanticKernelService;
 
-        _avaitingTask =  _semanticKernelService.InitializeKernelAndPluginAsync().ConfigureAwait(true);
-        _avaitingTask.GetAwaiter().OnCompleted(() =>
+        _ = InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
+    {
+        try
+        {
+            await _semanticKernelService.InitializeKernelAndPluginAsync();
+            _isInitialized = true;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Error initializing robot agent: {ex}");
+            CallTextResult = $"Could not connect to the robot agent: {ex.Message}";
+        }
+        finally
         {
             IsProgressVisible = false;
-            
-        });
+        }
     }
 
 
@@ -106,7 +119,7 @@ When I ask for Square(U), do the following in order, converting centimeters to m
 
     private bool CanSendRequest()
     {
-        return !IsProgressVisible;
+        return _isInitialized && !IsProgressVisible;
     }
 
 

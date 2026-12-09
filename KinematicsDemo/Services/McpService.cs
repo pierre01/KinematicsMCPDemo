@@ -6,6 +6,7 @@ using BioRobot.Kinematics.Common.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.AspNetCore;
 
 namespace KinematicsDemo.Services;
 
@@ -80,7 +81,7 @@ public class McpService : IMCPServer, IAsyncDisposable
         };
 
         builder.Services.AddMcpServer()
-               .WithHttpTransport(options => options.Stateless = false)
+               .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients)
                .WithToolsFromAssembly(serializerOptions: toolSerializerOptions);
 
         _webApp = builder.Build();
