@@ -35,7 +35,7 @@ namespace RobotMcpClient
         {
             mauiAppBuilder.Services.AddSingleton<ISpeechToText>(SpeechToText.Default);
             mauiAppBuilder.Services.AddSingleton<IDialogService, DialogService>();
-            mauiAppBuilder.Services.AddSingleton<ISemanticKernelService, SemanticKernelService>();
+            mauiAppBuilder.Services.AddSingleton<IRobotAgentService, RobotAgentService>();
             return mauiAppBuilder;
         }
         public static MauiAppBuilder RegisterViewModels(this MauiAppBuilder mauiAppBuilder)

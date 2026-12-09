@@ -13,7 +13,7 @@ using System.Text.Json.Nodes;
 namespace RobotMcpClient.Services;
 
 /// <summary>Runs the robot-control agent behind the service contract used by the MAUI UI.</summary>
-public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDisposable
+public sealed class RobotAgentService : IRobotAgentService, IAsyncDisposable
 {
     private const int MaxResponseTokens = 256;
     private const int HistoryTargetCount = 12;
@@ -42,7 +42,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
     private int _toolCallCount;
     private readonly ToolCallGuard _toolCallGuard = new();
 
-    public async Task InitializeKernelAndPluginAsync()
+    public async Task InitializeAsync()
     {
         await DisposeAgentResourcesAsync().ConfigureAwait(false);
         await Task.Delay(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -85,16 +85,16 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
         _session = await _agent.CreateSessionAsync().ConfigureAwait(false);
     }
 
-    public async Task<KernelPluginResult> GetResponseAsync(string prompt, CancellationToken cancellationToken)
+    public async Task<RobotAgentResult> GetResponseAsync(string prompt, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(prompt))
         {
-            return new KernelPluginResult { IsSuccess = false, Result = "Please enter a prompt" };
+            return new RobotAgentResult { IsSuccess = false, Result = "Please enter a prompt" };
         }
 
         if (_agent is null || _session is null)
         {
-            return new KernelPluginResult { IsSuccess = false, Result = "Agent is not initialized." };
+            return new RobotAgentResult { IsSuccess = false, Result = "Agent is not initialized." };
         }
 
         try
@@ -119,7 +119,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
             _totalTokens += requestTokens;
             var modelTimeMs = Math.Max(1, stopwatch.ElapsedMilliseconds - _toolTimeMs);
 
-            return new KernelPluginResult
+            return new RobotAgentResult
             {
                 IsSuccess = !string.IsNullOrWhiteSpace(result.Text) || _toolCallCount > 0,
                 Result = _toolCallCount > 0
@@ -135,7 +135,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new KernelPluginResult
+            return new RobotAgentResult
             {
                 IsSuccess = false,
                 WasCancelled = true,
@@ -145,7 +145,7 @@ public sealed class SemanticKernelService : ISemanticKernelService, IAsyncDispos
         catch (Exception ex)
         {
             Debug.WriteLine($"Error getting response: {ex}");
-            return new KernelPluginResult
+            return new RobotAgentResult
             {
                 IsSuccess = false,
                 Result = $"Error getting response: {ex.Message}",

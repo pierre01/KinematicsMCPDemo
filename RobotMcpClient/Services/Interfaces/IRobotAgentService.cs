@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -6,19 +6,19 @@ using System.Threading.Tasks;
 
 namespace RobotMcpClient.Services.Interfaces;
 
-public  interface ISemanticKernelService
+public  interface IRobotAgentService
 {
-    Task InitializeKernelAndPluginAsync();
+    Task InitializeAsync();
     /// <summary>
     /// Asynchronously generates a response based on the specified prompt.
     /// </summary>
     /// <param name="prompt">The input prompt to process. Cannot be null or empty.</param>
-    /// <returns>A task that represents the asynchronous operation. The task result contains a <see cref="KernelPluginResult"/>
+    /// <returns>A task that represents the asynchronous operation. The task result contains a <see cref="RobotAgentResult"/>
     /// with the generated response.</returns>
-    Task<KernelPluginResult> GetResponseAsync(string prompt, CancellationToken cancellationToken); // TODO: Consider adding CancellationToken parameter for better async handling
+    Task<RobotAgentResult> GetResponseAsync(string prompt, CancellationToken cancellationToken); // TODO: Consider adding CancellationToken parameter for better async handling
 }
 
-public class KernelPluginResult
+public class RobotAgentResult
 {
     public bool IsSuccess { get; set; } = true;
     public string Result { get; set; } = string.Empty;

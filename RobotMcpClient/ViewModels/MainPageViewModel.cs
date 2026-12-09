@@ -42,17 +42,17 @@ When I ask for Square(U), do the following in order, converting centimeters to m
     //Voice Handling
     private readonly ISpeechToText _speechToText;
     private readonly IDialogService _dialogService;
-    private readonly ISemanticKernelService _semanticKernelService;
+    private readonly IRobotAgentService _robotAgentService;
 
     private bool _isListening = false;
     private bool _isSpeechEnabled = false;
     private bool _isInitialized;
 
-    public MainPageViewModel(ISpeechToText speechToText, IDialogService dialogService, ISemanticKernelService semanticKernelService)
+    public MainPageViewModel(ISpeechToText speechToText, IDialogService dialogService, IRobotAgentService robotAgentService)
     {
         _speechToText = speechToText;
         _dialogService = dialogService;
-        _semanticKernelService = semanticKernelService;
+        _robotAgentService = robotAgentService;
 
         _ = InitializeAsync();
     }
@@ -61,7 +61,7 @@ When I ask for Square(U), do the following in order, converting centimeters to m
     {
         try
         {
-            await _semanticKernelService.InitializeKernelAndPluginAsync();
+            await _robotAgentService.InitializeAsync();
             _isInitialized = true;
         }
         catch (Exception ex)
@@ -204,7 +204,7 @@ When I ask for Square(U), do the following in order, converting centimeters to m
 
     public async Task GetResponseAsync(string prompt, CancellationToken cancellationToken)
     {
-        var result = await _semanticKernelService.GetResponseAsync(prompt,cancellationToken);
+        var result = await _robotAgentService.GetResponseAsync(prompt,cancellationToken);
 
         if (result.IsSuccess)
         {
