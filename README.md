@@ -11,9 +11,13 @@ The robot can move on the Z AXis by moving up and down a mast, whilst moving the
 
 ## Solution structure
 * **WPF** Application for the Robot UI and MCP Server
-* **MAUI** Application for the mobile client to connect to the MCP server and control the robot remotely
-![image](KinematicsDemo/ReadMeImages/MCPClient.png)
+* **MAUI** Application for the mobile client to connect to the MCP server and control the robot remotely.
 
+### The MAUI app connects to the MCP server which connect to local or remote AI which in turn sends commands to the robot. 
+
+### The MAUI app also receives the robot state from the MCP server and updates the UI accordingly.
+
+![image](KinematicsDemo/ReadMeImages/MCPClient.png)
 
 ## Build requirements
 * .NET 11 SDK with the .NET MAUI 11 workloads
