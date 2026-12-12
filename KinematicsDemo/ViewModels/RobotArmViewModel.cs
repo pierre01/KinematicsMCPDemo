@@ -525,6 +525,8 @@ public partial class RobotArmViewModel : ObservableObject
     [ObservableProperty]
     public partial double PlaybackSpeedMultiplier { get; set; } = 1;
 
+    internal TimeProvider PlaybackTimeProvider { get; set; } = TimeProvider.System;
+
     partial void OnPlaybackSpeedMultiplierChanging(double value)
     {
         if (!double.IsFinite(value) || value < .25 || value > 4)
@@ -724,13 +726,14 @@ public partial class RobotArmViewModel : ObservableObject
             for (int i = 1; i < recordedPath.Count; i++) playbackPoints.Add(recordedPath[i]);
 
             var timeline = new PlaybackTimeline(playbackPoints);
-            using var timer = new PeriodicTimer(PlaybackFrameInterval);
-            long previousTick = Stopwatch.GetTimestamp();
+            var clock = PlaybackTimeProvider;
+            using var timer = new PeriodicTimer(PlaybackFrameInterval, clock);
+            long previousTick = clock.GetTimestamp();
             while (IsPlaying && await timer.WaitForNextTickAsync(ct))
             {
                 if (!IsPlaying) break;
-                long tick = Stopwatch.GetTimestamp();
-                var point = timeline.Advance(Stopwatch.GetElapsedTime(previousTick, tick), PlaybackSpeedMultiplier);
+                long tick = clock.GetTimestamp();
+                var point = timeline.Advance(clock.GetElapsedTime(previousTick, tick), PlaybackSpeedMultiplier);
                 previousTick = tick;
                 ApplyPlaybackPose(point);
                 IsMousePointInRobotCoordinates = true;
