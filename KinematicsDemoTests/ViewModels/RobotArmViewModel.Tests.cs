@@ -275,24 +275,34 @@ public class RobotArmViewModelTests
         _robotArmViewModel.RecordedMetaPoints.Add(first);
         _robotArmViewModel.RecordedMetaPoints.Add(last);
         double[] previous = [0, 0, 0];
-        int frames = 0;
+        int intermediateFrames = 0;
+        bool reachedFirstPose = false;
         _robotArmViewModel.Refresh += (_, args) =>
         {
             if (args.Point is not { } point) return;
             double[] angles = [point.ShoulderAngle, point.ElbowAngle, point.WristAngle];
             for (int i = 0; i < angles.Length; i++)
             {
-                Assert.IsTrue(Math.Abs(angles[i]) <= 4.000001,
+                double limit = i == 1 ? 4 : 2;
+                Assert.IsTrue(Math.Abs(angles[i]) <= limit + .000001,
                     $"Joint {i} left the planned angular range: {angles[i]}.");
+                Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(angles[i] - previous[i])) <= .5 * speed + .000001,
+                    $"Joint {i} jumped between controlled animation ticks at {speed}x.");
             }
-            Assert.AreEqual(point.ShoulderAngle, _robotArmViewModel.UpperArmSegment.RelativeAngle, 0.000001);
+            Assert.AreEqual(point.ShoulderAngle, _robotArmViewModel.UpperArmSegment.RelativeAngle, .000001);
+            Assert.AreEqual(point.ElbowAngle, _robotArmViewModel.ForearmSegment.RelativeAngle, .000001);
+            Assert.AreEqual(point.WristAngle, _robotArmViewModel.EffectorSegment.RelativeAngle, .000001);
+            reachedFirstPose |= Math.Abs(point.ShoulderAngle - first.ShoulderAngle) < .000001
+                && Math.Abs(point.ElbowAngle - first.ElbowAngle) < .000001
+                && Math.Abs(point.WristAngle - first.WristAngle) < .000001;
+            if (Math.Abs(point.ShoulderAngle - last.ShoulderAngle) > .000001) intermediateFrames++;
             previous = angles;
-            frames++;
         };
 
-        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        await PlayWithControlledTicksAsync();
 
-        Assert.IsTrue(frames >= 1, "Playback must emit a pose even if delayed callbacks skip intermediate frames.");
+        Assert.IsTrue(intermediateFrames > 2, $"Expected intermediate poses at {speed}x, received {intermediateFrames}.");
+        Assert.IsTrue(reachedFirstPose, "Playback must visit the first recorded pose before the final pose.");
         Assert.AreEqual(last.ShoulderAngle, previous[0], 0.000001);
         Assert.AreEqual(last.ElbowAngle, previous[1], 0.000001);
         Assert.AreEqual(last.WristAngle, previous[2], 0.000001);
@@ -410,7 +420,10 @@ public class RobotArmViewModelTests
     }
 
     [TestMethod]
-    public async Task PlayRecording_CartesianCorners_DoNotRestoreRecordedJointConfiguration()
+    [DataRow(.25)]
+    [DataRow(1d)]
+    [DataRow(4d)]
+    public async Task PlayRecording_CartesianCorners_DoNotRestoreRecordedJointConfiguration(double speed)
     {
         // Both elbow configurations can reach each corner with a horizontal tool.
         // Switching to the recorded configuration at a corner would sweep the tip
@@ -438,8 +451,9 @@ public class RobotArmViewModelTests
         foreach (var corner in corners.Skip(1))
             _robotArmViewModel.RecordedMetaPoints.Add(PoseAt(corner, true));
         _robotArmViewModel.IsMovingOnJointsDelta = false;
+        _robotArmViewModel.PlaybackSpeedMultiplier = speed;
         double previousProgress = 0;
-        int frames = 0;
+        bool[] visitedEdgeInteriors = [false, false, false];
         _robotArmViewModel.Refresh += (_, args) =>
         {
             if (args.Point is not { } point) return;
@@ -451,12 +465,22 @@ public class RobotArmViewModelTests
             Assert.IsTrue(progress >= previousProgress - 0.1,
                 $"Tip reversed along the shape: {previousProgress} -> {progress}.");
             previousProgress = progress;
-            frames++;
+            if (point.MousePoint.X > 464.001 && point.MousePoint.X < 473.999)
+            {
+                if (Math.Abs(point.MousePoint.Y - 180) < .001) visitedEdgeInteriors[0] = true;
+                if (Math.Abs(point.MousePoint.Y - 190) < .001) visitedEdgeInteriors[2] = true;
+            }
+            if (Math.Abs(point.MousePoint.X - 464) < .001
+                && point.MousePoint.Y > 180.001 && point.MousePoint.Y < 189.999)
+            {
+                visitedEdgeInteriors[1] = true;
+            }
         };
 
-        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        await PlayWithControlledTicksAsync();
 
-        Assert.IsTrue(frames >= 1, "Playback must emit a pose even if delayed callbacks skip intermediate frames.");
+        for (int i = 0; i < visitedEdgeInteriors.Length; i++)
+            Assert.IsTrue(visitedEdgeInteriors[i], $"No intermediate pose observed on edge {i} at {speed}x.");
         Assert.IsTrue(KUtils.GetDistanceBetweenTwoPoints(corners[^1], _robotArmViewModel.EffectorSegment.PointB) <= 1);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
     }
@@ -520,4 +544,40 @@ public class RobotArmViewModelTests
         Assert.AreEqual(20, _robotArmViewModel.ArmHeightPosition, 1e-9);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
     }
+
+    private async Task PlayWithControlledTicksAsync()
+    {
+        var clock = new PlaybackTestClock();
+        _robotArmViewModel.PlaybackTimeProvider = clock;
+        var observed = Channel.CreateUnbounded<bool>();
+        void AcknowledgePose(object? sender, RefreshDrawingEventArgs args)
+        {
+            if (args.Point != null) observed.Writer.TryWrite(true);
+        }
+
+        _robotArmViewModel.Refresh += AcknowledgePose;
+        var playback = _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        try
+        {
+            for (int tick = 0; !playback.IsCompleted; tick++)
+            {
+                Assert.IsTrue(tick < 10000, "Playback did not complete within the controlled tick budget.");
+                clock.Advance(TimeSpan.FromMilliseconds(16));
+                var poseReady = observed.Reader.WaitToReadAsync().AsTask();
+                // Do not advance again until the preceding pose was asserted, or
+                // playback completed (including a failure in an assertion handler).
+                await Task.WhenAny(poseReady, playback).WaitAsync(TimeSpan.FromSeconds(5));
+                while (observed.Reader.TryRead(out _)) { }
+            }
+
+            await playback;
+        }
+        finally
+        {
+            _robotArmViewModel.Refresh -= AcknowledgePose;
+            observed.Writer.TryComplete();
+            if (_robotArmViewModel.IsPlaying) _robotArmViewModel.StopPlayCommand.Execute(null);
+        }
+    }
+
 }
