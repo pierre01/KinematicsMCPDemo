@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using System.Windows;
+using KinematicsDemo.Models;
 using KinematicsDemo.ViewModels;
 using SkiaSharp;
 
@@ -103,7 +104,12 @@ internal sealed class RobotPerspectiveRenderer : IDisposable
         Gripper(c, wrist, grip, vm.IsEffectorGripped);
 
         Vector3? previous = null;
-        foreach (var p in vm.RecordedMetaPoints.Points) { var current = World(p.MousePoint, o, bx, z); if (previous.HasValue) Line(c, previous.Value, current, trailPaint); previous = current; }
+        foreach (var p in vm.RecordedMetaPoints.Points)
+        {
+            var current = RecordedWorld(p);
+            if (previous.HasValue) Line(c, previous.Value, current, trailPaint);
+            previous = current;
+        }
         Target(c, World(vm.MousePoint, o, bx, z));
         c.DrawText("PERSPECTIVE ROBOT VIEW", 22, 32, SKTextAlign.Left, titleFont, textPaint);
         double reach = vm.UpperArmSegment.Length + vm.ForearmSegment.Length + vm.EffectorSegment.Length;
@@ -174,6 +180,15 @@ internal sealed class RobotPerspectiveRenderer : IDisposable
     }
 
     private static Vector3 World(Point p, Point o, float bx, float z) => new(bx + ArmBaseOffsetX + (float)(p.X - o.X), -(float)(p.Y - o.Y), z);
+
+    internal static Vector3 RecordedWorld(MetaPoint point)
+    {
+        // Recorded XY includes the legacy rail/mast origin at capture time.
+        // Use that saved origin and height, never the live carriage's plane.
+        return World(point.MousePoint, new Point(point.RailPosition, point.ZPosition),
+            (float)point.RailPosition, 150 + (float)point.ZPosition);
+    }
+
     private SKPoint Project(Vector3 p, out float depth) { Vector3 d = p - camera; depth = Vector3.Dot(d, forward); float q = focal / Math.Max(1, depth); return new(cx + Vector3.Dot(d, right) * q, cy - Vector3.Dot(d, up) * q); }
     private static SKPaint Paint(SKColor color, float width) => new() { Color = color, StrokeWidth = width, StrokeCap = SKStrokeCap.Round, IsAntialias = true };
     private void Line(SKCanvas c, Vector3 a, Vector3 b, SKPaint paint) { SKPoint p1 = Project(a, out _), p2 = Project(b, out _); c.DrawLine(p1, p2, paint); }
