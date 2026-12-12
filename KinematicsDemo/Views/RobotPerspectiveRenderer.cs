@@ -7,11 +7,59 @@ using SkiaSharp;
 namespace KinematicsDemo.Views;
 
 /// <summary>Perspective Skia renderer for the rail-mounted robot.</summary>
-internal sealed class RobotPerspectiveRenderer
+internal sealed class RobotPerspectiveRenderer : IDisposable
 {
     private const float ArmBaseOffsetX = 125;
     private const float DefaultFocalLength = .82f;
     private static readonly Vector3 LightDirection = Vector3.Normalize(new Vector3(-.45f, -.65f, 1f));
+
+    // Shared topology is never sorted or mutated. Per-solid work stays on the stack.
+    private static readonly int[][] Faces =
+    {
+        new[] { 0, 1, 2, 3 }, new[] { 0, 4, 5, 1 }, new[] { 1, 5, 6, 2 },
+        new[] { 2, 6, 7, 3 }, new[] { 3, 7, 4, 0 }, new[] { 4, 7, 6, 5 },
+    };
+
+    private readonly SKPaint fill = Paint(default, 1);
+    private readonly SKPaint edge = new() { Color = new(38, 47, 53, 105), Style = SKPaintStyle.Stroke, StrokeWidth = 1, IsAntialias = true };
+    private readonly SKPaint gridPaint = Paint(new(214, 222, 227), 1);
+    private readonly SKPaint trailPaint = Paint(new(245, 148, 0, 190), 3);
+    private readonly SKPaint textPaint = Paint(new(52, 64, 72), 1);
+    private readonly SKPaint jointFill = Paint(new(65, 80, 90), 1);
+    private readonly SKPaint jointRim = new() { Color = new(46, 58, 66), Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
+    private readonly SKPaint palmPaint = Paint(new(45, 54, 59), 7);
+    private readonly SKPaint jawPaint = Paint(new(45, 54, 59), 5);
+    private readonly SKPaint targetPaint = new() { Color = new(239, 81, 63), StrokeWidth = 2.5f, Style = SKPaintStyle.Stroke, IsAntialias = true };
+    private readonly SKTypeface titleTypeface = SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Bold);
+    private readonly SKTypeface bodyTypeface = SKTypeface.FromFamilyName("Segoe UI");
+    private readonly SKFont titleFont;
+    private readonly SKFont bodyFont;
+    private readonly SKPathBuilder facePath = new();
+
+    public RobotPerspectiveRenderer()
+    {
+        titleFont = new SKFont(titleTypeface, 15);
+        bodyFont = new SKFont(bodyTypeface, 12);
+    }
+
+    public void Dispose()
+    {
+        facePath.Dispose();
+        titleFont.Dispose();
+        bodyFont.Dispose();
+        titleTypeface.Dispose();
+        bodyTypeface.Dispose();
+        fill.Dispose();
+        edge.Dispose();
+        gridPaint.Dispose();
+        trailPaint.Dispose();
+        textPaint.Dispose();
+        jointFill.Dispose();
+        jointRim.Dispose();
+        palmPaint.Dispose();
+        jawPaint.Dispose();
+        targetPaint.Dispose();
+    }
 
     private Vector3 camera, forward, right, up;
     private float focal, cx, cy;
@@ -54,25 +102,21 @@ internal sealed class RobotPerspectiveRenderer
         Link(c, wrist, grip, 29, new(154, 181, 199)); Joint(c, wrist, 8);
         Gripper(c, wrist, grip, vm.IsEffectorGripped);
 
-        using var path = Paint(new(245, 148, 0, 190), 3);
         Vector3? previous = null;
-        foreach (var p in vm.RecordedMetaPoints.Points) { var current = World(p.MousePoint, o, bx, z); if (previous.HasValue) Line(c, previous.Value, current, path); previous = current; }
+        foreach (var p in vm.RecordedMetaPoints.Points) { var current = World(p.MousePoint, o, bx, z); if (previous.HasValue) Line(c, previous.Value, current, trailPaint); previous = current; }
         Target(c, World(vm.MousePoint, o, bx, z));
-        using var font = new SKFont(SKTypeface.FromFamilyName("Segoe UI", SKFontStyle.Bold), 15);
-        using var text = new SKPaint { Color = new(52, 64, 72), IsAntialias = true };
-        c.DrawText("PERSPECTIVE ROBOT VIEW", 22, 32, SKTextAlign.Left, font, text);
-        using var small = new SKFont(SKTypeface.FromFamilyName("Segoe UI"), 12);
+        c.DrawText("PERSPECTIVE ROBOT VIEW", 22, 32, SKTextAlign.Left, titleFont, textPaint);
         double reach = vm.UpperArmSegment.Length + vm.ForearmSegment.Length + vm.EffectorSegment.Length;
         c.DrawText(
             $"3-axis arm  |  Reach {reach:0} mm  |  Links {vm.UpperArmSegment.Length:0} / {vm.ForearmSegment.Length:0} / {vm.EffectorSegment.Length:0} mm",
-            22, 53, SKTextAlign.Left, small, text);
+            22, 53, SKTextAlign.Left, bodyFont, textPaint);
         c.DrawText(
             $"Rail travel {vm.RailPositionRange?.ZeroMax ?? 0:0} mm  |  Mast travel {vm.MastPositionRange.ZeroMax:0} mm",
-            22, 71, SKTextAlign.Left, small, text);
+            22, 71, SKTextAlign.Left, bodyFont, textPaint);
         c.DrawText(
             $"Position  Rail {vm.ArmRailPosition:0.0} mm  |  Height {vm.ArmHeightPosition:0.0} mm",
-            22, 89, SKTextAlign.Left, small, text);
-        c.DrawText("Click the arm plane to set the target", 22, info.Height - 22, SKTextAlign.Left, small, text);
+            22, 89, SKTextAlign.Left, bodyFont, textPaint);
+        c.DrawText("Click the arm plane to set the target", 22, info.Height - 22, SKTextAlign.Left, bodyFont, textPaint);
     }
 
     public Point ScreenToRobotPlane(
@@ -136,52 +180,73 @@ internal sealed class RobotPerspectiveRenderer
 
     private void Grid(SKCanvas c, float min, float max)
     {
-        using var p = Paint(new(214, 222, 227), 1);
-        for (float x = min - 200; x <= max + 200; x += 100) Line(c, new(x, -500, 0), new(x, 500, 0), p);
-        for (float y = -500; y <= 500; y += 100) Line(c, new(min - 200, y, 0), new(max + 200, y, 0), p);
+        for (float x = min - 200; x <= max + 200; x += 100) Line(c, new(x, -500, 0), new(x, 500, 0), gridPaint);
+        for (float y = -500; y <= 500; y += 100) Line(c, new(min - 200, y, 0), new(max + 200, y, 0), gridPaint);
     }
 
     private void Box(SKCanvas c, Vector3 center, Vector3 size, SKColor color)
     {
         Vector3 h = size / 2;
-        Vector3[] v = { center+new Vector3(-h.X,-h.Y,-h.Z),center+new Vector3(h.X,-h.Y,-h.Z),center+new Vector3(h.X,h.Y,-h.Z),center+new Vector3(-h.X,h.Y,-h.Z),center+new Vector3(-h.X,-h.Y,h.Z),center+new Vector3(h.X,-h.Y,h.Z),center+new Vector3(h.X,h.Y,h.Z),center+new Vector3(-h.X,h.Y,h.Z) };
-        int[][] faces = { new[]{0,1,2,3},new[]{0,4,5,1},new[]{1,5,6,2},new[]{2,6,7,3},new[]{3,7,4,0},new[]{4,7,6,5} };
-        Solid(c, v, faces, color);
+        ReadOnlySpan<Vector3> v = stackalloc Vector3[]
+        {
+            center + new Vector3(-h.X, -h.Y, -h.Z),
+            center + new Vector3(h.X, -h.Y, -h.Z),
+            center + new Vector3(h.X, h.Y, -h.Z),
+            center + new Vector3(-h.X, h.Y, -h.Z),
+            center + new Vector3(-h.X, -h.Y, h.Z),
+            center + new Vector3(h.X, -h.Y, h.Z),
+            center + new Vector3(h.X, h.Y, h.Z),
+            center + new Vector3(-h.X, h.Y, h.Z),
+        };
+        Solid(c, v, color);
     }
 
-    private void Solid(SKCanvas c, Vector3[] v, int[][] faces, SKColor color)
+    private void Solid(SKCanvas c, ReadOnlySpan<Vector3> vertices, SKColor color)
     {
-        Array.Sort(faces, (a, b) => FaceDepth(v, b).CompareTo(FaceDepth(v, a)));
-        foreach (var f in faces)
+        Span<SKPoint> projected = stackalloc SKPoint[8];
+        for (int i = 0; i < vertices.Length; i++)
         {
-            // Face indices use clockwise winding when seen from outside.
-            Vector3 normal = -Vector3.Normalize(Vector3.Cross(v[f[1]] - v[f[0]], v[f[2]] - v[f[0]]));
-            Vector3 faceCenter = (v[f[0]] + v[f[1]] + v[f[2]] + v[f[3]]) / 4;
-            if (Vector3.Dot(normal, camera - faceCenter) <= 0) continue;
+            projected[i] = Project(vertices[i], out _);
+        }
 
-            float illumination = .55f + .45f * Math.Max(0, Vector3.Dot(normal, LightDirection));
-            using var pathBuilder = new SKPathBuilder();
-            SKPoint p = Project(v[f[0]], out _);
-            pathBuilder.MoveTo(p);
-            for (int n = 1; n < 4; n++)
+        Span<int> order = stackalloc int[6];
+        Span<float> depths = stackalloc float[6];
+        Span<float> lighting = stackalloc float[6];
+        int count = 0;
+        for (int i = 0; i < Faces.Length; i++)
+        {
+            var f = Faces[i];
+            // Face indices use clockwise winding when seen from outside.
+            Vector3 normal = -Vector3.Normalize(Vector3.Cross(vertices[f[1]] - vertices[f[0]], vertices[f[2]] - vertices[f[0]]));
+            Vector3 center = (vertices[f[0]] + vertices[f[1]] + vertices[f[2]] + vertices[f[3]]) / 4;
+            if (Vector3.Dot(normal, camera - center) <= 0) continue;
+
+            depths[i] = Vector3.Dot(center - camera, forward);
+            lighting[i] = .55f + .45f * Math.Max(0, Vector3.Dot(normal, LightDirection));
+            int insert = count;
+            while (insert > 0 && depths[order[insert - 1]] < depths[i])
             {
-                p = Project(v[f[n]], out _);
-                pathBuilder.LineTo(p);
+                order[insert] = order[insert - 1];
+                insert--;
             }
 
-            pathBuilder.Close();
-            using var path = pathBuilder.Detach();
-            using var fill = new SKPaint { Color = Shade(color, illumination), IsAntialias = true };
-            using var edge = new SKPaint { Color = new(38, 47, 53, 105), Style = SKPaintStyle.Stroke, StrokeWidth = 1, IsAntialias = true };
+            order[insert] = i;
+            count++;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            int index = order[i];
+            var f = Faces[index];
+            facePath.MoveTo(projected[f[0]]);
+            for (int n = 1; n < 4; n++) facePath.LineTo(projected[f[n]]);
+            facePath.Close();
+            // Detach transfers the path and resets the reusable builder.
+            using var path = facePath.Detach();
+            fill.Color = Shade(color, lighting[index]);
             c.DrawPath(path, fill);
             c.DrawPath(path, edge);
         }
-    }
-
-    private float FaceDepth(Vector3[] vertices, int[] face)
-    {
-        Vector3 center = (vertices[face[0]] + vertices[face[1]] + vertices[face[2]] + vertices[face[3]]) / 4;
-        return Vector3.Dot(center - camera, forward);
     }
 
     private static SKColor Shade(SKColor color, float amount) => new(
@@ -205,7 +270,7 @@ internal sealed class RobotPerspectiveRenderer
 
         Vector3 across = side * (width / 2);
         Vector3 vertical = Vector3.UnitZ * (width * .22f);
-        Vector3[] vertices =
+        ReadOnlySpan<Vector3> vertices = stackalloc Vector3[]
         {
             a - across - vertical,
             b - across - vertical,
@@ -216,16 +281,7 @@ internal sealed class RobotPerspectiveRenderer
             b + across + vertical,
             a + across + vertical,
         };
-        int[][] faces =
-        {
-            new[] { 0, 1, 2, 3 },
-            new[] { 0, 4, 5, 1 },
-            new[] { 1, 5, 6, 2 },
-            new[] { 2, 6, 7, 3 },
-            new[] { 3, 7, 4, 0 },
-            new[] { 4, 7, 6, 5 },
-        };
-        Solid(c, vertices, faces, color);
+        Solid(c, vertices, color);
     }
     private void Joint(SKCanvas c, Vector3 v, float radius)
     {
@@ -234,21 +290,8 @@ internal sealed class RobotPerspectiveRenderer
 
         // Keep the joint face uniformly shaded. A curved specular highlight here
         // makes the circular pivot read as a ball instead of a flat mechanical disc.
-        using var fill = new SKPaint
-        {
-            Color = new(65, 80, 90),
-            IsAntialias = true
-        };
-        using var rim = new SKPaint
-        {
-            Color = new(46, 58, 66),
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = 1.5f,
-            IsAntialias = true
-        };
-
-        c.DrawCircle(p, r, fill);
-        c.DrawCircle(p, r, rim);
+        c.DrawCircle(p, r, jointFill);
+        c.DrawCircle(p, r, jointRim);
     }
     private void Gripper(SKCanvas c, Vector3 wrist, Vector3 grip, bool closed)
     {
@@ -258,14 +301,17 @@ internal sealed class RobotPerspectiveRenderer
         Vector3 jawBase = grip + (direction * 8);
         Vector3 jawTipOffset = direction * 38;
 
-        using var palm = Paint(new(45, 54, 59), 7);
-        using var jaw = Paint(new(45, 54, 59), 5);
-
         // The palm remains rigidly anchored to the kinematic endpoint. Only the
         // two jaws translate sideways, symmetrically, when gripping.
-        Line(c, grip - (side * 34), grip + (side * 34), palm);
-        Line(c, jawBase - (side * jawOffset), jawBase - (side * jawOffset) + jawTipOffset, jaw);
-        Line(c, jawBase + (side * jawOffset), jawBase + (side * jawOffset) + jawTipOffset, jaw);
+        Line(c, grip - (side * 34), grip + (side * 34), palmPaint);
+        Line(c, jawBase - (side * jawOffset), jawBase - (side * jawOffset) + jawTipOffset, jawPaint);
+        Line(c, jawBase + (side * jawOffset), jawBase + (side * jawOffset) + jawTipOffset, jawPaint);
     }
-    private void Target(SKCanvas c, Vector3 v) { SKPoint p=Project(v,out _);using var q=new SKPaint{Color=new(239,81,63),StrokeWidth=2.5f,Style=SKPaintStyle.Stroke,IsAntialias=true};c.DrawCircle(p,8,q);c.DrawLine(p.X-12,p.Y,p.X+12,p.Y,q);c.DrawLine(p.X,p.Y-12,p.X,p.Y+12,q); }
+    private void Target(SKCanvas c, Vector3 v)
+    {
+        SKPoint p = Project(v, out _);
+        c.DrawCircle(p, 8, targetPaint);
+        c.DrawLine(p.X - 12, p.Y, p.X + 12, p.Y, targetPaint);
+        c.DrawLine(p.X, p.Y - 12, p.X, p.Y + 12, targetPaint);
+    }
 }

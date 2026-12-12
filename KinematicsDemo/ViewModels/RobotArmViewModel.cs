@@ -1119,7 +1119,7 @@ public partial class RobotArmViewModel : ObservableObject
     /// <param name="deltaTolerance">Defines how close we should be to the target point in mm 
     /// if close enough, the iteration loop breaks </param>
     /// <param name="canvas">The canvas to draw on</param>
-    public void RunInverseKinematics(double deltaTolerance, SKCanvas canvas)
+    public void RunInverseKinematics(double deltaTolerance, SKCanvas? canvas)
     {
         SeedRetractFromFullyExtendedPose();
 
