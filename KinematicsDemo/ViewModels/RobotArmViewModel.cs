@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -34,7 +35,7 @@ public partial class RobotArmViewModel : ObservableObject
     /// before confirming the deletion of the recording
     /// </summary>
     private const int MinPointsBeforeConfirm = 5;
-    private static readonly TimeSpan PlaybackFrameInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan PlaybackFrameInterval = PlaybackTimeline.FrameDuration;
     public static Point DefaultRandomPoint = new Point(920, 395);
     CancellationTokenSource? _tokenSource;
 
@@ -500,11 +501,6 @@ public partial class RobotArmViewModel : ObservableObject
     /// </summary>
     private double _angleIncrement = KUtils.DegreeToRadian(1); // Increment by one degree
 
-    /// <summary>
-    /// Keeps track of the current playback index
-    /// </summary>
-    private int _playbackIndex;
-
     #region State Management
 
     [ObservableProperty]
@@ -524,6 +520,18 @@ public partial class RobotArmViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     public partial bool IsPlaying{ get; set; }
+
+    /// <summary>Playback time scale, adjustable while the recording is playing.</summary>
+    [ObservableProperty]
+    public partial double PlaybackSpeedMultiplier { get; set; } = 1;
+
+    partial void OnPlaybackSpeedMultiplierChanging(double value)
+    {
+        if (!double.IsFinite(value) || value < .25 || value > 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), "Playback speed must be between 0.25 and 4.");
+        }
+    }
 
     #endregion
 
@@ -553,7 +561,9 @@ public partial class RobotArmViewModel : ObservableObject
     private IMessageBoxService _messageBox;
     private IFileDialogService _fileDialog;
     private IToolWindowService _toolWindowService;
-    private MetaPoint? _activePoint;
+    private PlaybackPose[]? _cachedRecording;
+    private List<MetaPoint>? _cachedPlaybackPath;
+    private (bool JointMode, double Precision, Segment Upper, Segment Forearm, Segment Effector) _cachedPlaybackSettings;
 
     #endregion
 
@@ -683,73 +693,45 @@ public partial class RobotArmViewModel : ObservableObject
     [RelayCommand]
     private void StopPlay()
     {
+        _tokenSource?.Cancel();
         IsPlaying = false;
     }
 
-    /// <summary>
-    /// 
-    /// </summary>
-    /// <returns>Async</returns>
+    /// <summary>Play the calculated path using elapsed time rather than one pose per UI frame.</summary>
     [RelayCommand]
     private async Task Play()
     {
-        // If no joint is locked, try to follow the straight line between two recorded points.
-        if (IsPlaying)
+        if (IsPlaying || RecordedMetaPoints.Points.Count == 0)
         {
             return;
         }
 
         IsPlaying = true;
-        _playbackIndex = 0;
-        List<MetaPoint> playbackPoints = new List<MetaPoint>();
-
-        if (RecordedMetaPoints.Points.Count > 0)
+        _tokenSource?.Dispose();
+        _tokenSource = new CancellationTokenSource();
+        CancellationToken ct = _tokenSource.Token;
+        try
         {
             var current = new MetaPoint(EffectorSegment.PointB, 1, JointsLocks.None,
                 KUtils.RadianToDegree(UpperArmSegment.Angle),
                 KUtils.RadianToDegree(ForearmSegment.Angle - UpperArmSegment.Angle),
                 KUtils.RadianToDegree(EffectorSegment.Angle - ForearmSegment.Angle),
                 ArmHeightPosition, ArmRailPosition, EffectorSegment.PointB);
-            AppendJointFrames(playbackPoints, current, RecordedMetaPoints.Points[0]);
+            var recordedPath = GetRecordedPlaybackPath();
+            var playbackPoints = new List<MetaPoint> { current };
+            // The approach depends on the live pose; the recording's solved path does not.
+            AppendJointFrames(playbackPoints, current, recordedPath[0]);
+            for (int i = 1; i < recordedPath.Count; i++) playbackPoints.Add(recordedPath[i]);
 
-            for (int i = 0; i < RecordedMetaPoints.Points.Count - 1; i++)
+            var timeline = new PlaybackTimeline(playbackPoints);
+            using var timer = new PeriodicTimer(PlaybackFrameInterval);
+            long previousTick = Stopwatch.GetTimestamp();
+            while (IsPlaying && await timer.WaitForNextTickAsync(ct))
             {
-                var from = RecordedMetaPoints.Points[i];
-                var to = RecordedMetaPoints.Points[i + 1];
-                if (from.JointsLocks != JointsLocks.None || IsMovingOnJointsDelta)
-                {
-                    AppendJointFrames(playbackPoints, playbackPoints[^1], to);
-                    continue;
-                }
-
-                // Seed each solve from the preceding frame, preserving the arm's configuration.
-                int steps = Math.Max(1, (int)Math.Ceiling(
-                    KUtils.GetDistanceBetweenTwoPoints(from.MousePoint, to.MousePoint)));
-                for (int j = 1; j <= steps; j++)
-                {
-                    double t = (double)j / steps;
-                    var target = from.MousePoint + ((to.MousePoint - from.MousePoint) * t);
-                    var previous = playbackPoints[^1];
-                    var next = CreateMetaPointFromKinematics(Precision, target, previous);
-                    next.ZPosition = from.ZPosition + ((to.ZPosition - from.ZPosition) * t);
-                    next.RailPosition = from.RailPosition + ((to.RailPosition - from.RailPosition) * t);
-                    AppendJointFrames(playbackPoints, previous, next);
-                }
-
-                // Continue from the solved pose at the corner. Restoring its recorded
-                // joint angles would sweep the tip off the path and back before the
-                // next edge, since several joint configurations can reach one point.
-            }
-        }
-
-        _tokenSource?.Dispose();
-        _tokenSource = new CancellationTokenSource();
-        CancellationToken ct = _tokenSource.Token;
-        try
-        {
-            while (_playbackIndex < playbackPoints.Count && IsPlaying)
-            {
-                var point = playbackPoints[_playbackIndex];
+                if (!IsPlaying) break;
+                long tick = Stopwatch.GetTimestamp();
+                var point = timeline.Advance(Stopwatch.GetElapsedTime(previousTick, tick), PlaybackSpeedMultiplier);
+                previousTick = tick;
                 ApplyPlaybackPose(point);
                 IsMousePointInRobotCoordinates = true;
                 MousePoint = point.MousePoint;
@@ -757,14 +739,8 @@ public partial class RobotArmViewModel : ObservableObject
                 IsElbowLocked = point.JointsLocks.HasFlag(JointsLocks.Elbow);
                 IsShoulderLocked = point.JointsLocks.HasFlag(JointsLocks.Shoulder);
                 IsEffectorLocked = point.JointsLocks.HasFlag(JointsLocks.EffectorGrip);
-
-                _activePoint = point;
-                Debug.WriteLine($"[{point.Speed}] -- Shoulder: {point.ShoulderAngle} elbow: {point.ElbowAngle} wrist: {point.WristAngle}");
-                _playbackIndex++;
                 Refresh?.Invoke(this, new RefreshDrawingEventArgs(point));
-
-                // Leave the UI dispatcher idle long enough for WPF to render this frame.
-                await Task.Delay(PlaybackFrameInterval, ct);
+                if (timeline.IsComplete) break;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -774,8 +750,55 @@ public partial class RobotArmViewModel : ObservableObject
         finally
         {
             IsPlaying = false;
-            _playbackIndex = 0;
         }
+    }
+
+    internal IReadOnlyList<MetaPoint> GetRecordedPlaybackPath()
+    {
+        // MetaPoint is mutable and sends no change notifications, so compare values.
+        // This detects edits, replacement, reordering and clearing without stale paths.
+        var recording = RecordedMetaPoints.Points.Select(PlaybackPose.From).ToArray();
+        var settings = (IsMovingOnJointsDelta, Precision, UpperArmSegment, ForearmSegment, EffectorSegment);
+        if (_cachedPlaybackPath != null && _cachedRecording != null
+            && _cachedPlaybackSettings == settings && recording.AsSpan().SequenceEqual(_cachedRecording))
+        {
+            return _cachedPlaybackPath;
+        }
+
+        var frames = new List<MetaPoint>();
+        if (recording.Length > 0)
+        {
+            frames.Add(recording[0].ToMetaPoint());
+            for (int i = 0; i < recording.Length - 1; i++)
+            {
+                var from = recording[i].ToMetaPoint();
+                var to = recording[i + 1].ToMetaPoint();
+                if (from.JointsLocks != JointsLocks.None || IsMovingOnJointsDelta)
+                {
+                    AppendJointFrames(frames, frames[^1], to);
+                    continue;
+                }
+
+                // Preserve the existing fine path resolution and sequential IK seeding.
+                int steps = Math.Max(1, (int)Math.Ceiling(
+                    KUtils.GetDistanceBetweenTwoPoints(from.MousePoint, to.MousePoint)));
+                for (int j = 1; j <= steps; j++)
+                {
+                    double t = (double)j / steps;
+                    var target = from.MousePoint + ((to.MousePoint - from.MousePoint) * t);
+                    var previous = frames[^1];
+                    var next = CreateMetaPointFromKinematics(Precision, target, previous);
+                    next.ZPosition = from.ZPosition + ((to.ZPosition - from.ZPosition) * t);
+                    next.RailPosition = from.RailPosition + ((to.RailPosition - from.RailPosition) * t);
+                    AppendJointFrames(frames, previous, next);
+                }
+            }
+        }
+
+        _cachedRecording = recording;
+        _cachedPlaybackSettings = settings;
+        _cachedPlaybackPath = frames;
+        return frames;
     }
 
     // Bound angular motion even when two poses have the same gripper position.
