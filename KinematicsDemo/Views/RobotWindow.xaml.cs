@@ -1,11 +1,9 @@
 ﻿using System;
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using KinematicsDemo.Models;
-using KinematicsDemo.Styles;
 using KinematicsDemo.ViewModels;
 using SkiaSharp;
 
@@ -88,8 +86,6 @@ public partial class RobotWindow : Window
 
         float xRatio = 4f;
         float yRatio = 2f;
-        canvas.Clear();
-        canvas.Translate((float)info.Width / xRatio, info.Height / yRatio);
         TranslateTextBlock.Text = $"trans: {(float)info.Width / xRatio:F}, {info.Height / yRatio:F} - {rc}";
 
         // if we play, draw the active point in the path instead of following the mouse
@@ -118,7 +114,7 @@ public partial class RobotWindow : Window
                 _mousePointOld = _robotViewModel.MousePoint;
             }
 
-            _robotViewModel.RunInverseKinematics(precision, canvas);
+            _robotViewModel.RunInverseKinematics(precision, null);
 
             // TODO: If on rail see if we can get closer to the mouse
             // var xDistanceToMouse = _mousePoint.X - _effectorSegment.PointB.X ;
@@ -142,10 +138,8 @@ public partial class RobotWindow : Window
             }
         }
 
-        // Draws a red circle at the mouse position
-        canvas.DrawCircle((float)_robotViewModel.MousePoint.X, (float)_robotViewModel.MousePoint.Y, 6, SkiaColors.MousePaint);
-
-        DrawGraphicDetails(canvas, rc);
+        MousePosTextBlock.Text = $"Mouse : X = {_mousePointOld.X:.00},   Y = {_mousePointOld.Y:.00}";
+        GripPosTextBlock.Text = $"Grip : X = {_robotViewModel.EffectorSegment.PointB.X:.00},   Y = {_robotViewModel.EffectorSegment.PointB.Y:.00}";
         _perspectiveRenderer.Draw(canvas, info, _robotViewModel);
     }
 
@@ -162,71 +156,10 @@ public partial class RobotWindow : Window
         //}
     }
 
-    /// <summary>
-    /// Draws the recorded points and the robot arm locked joints
-    /// </summary>
-    /// <param name="canvas">Skia Canvas to draw on</param>
-    /// <param name="rc">the rectangle surface of the Skia Canvas</param>
-    private void DrawGraphicDetails(SKCanvas canvas, Rect rc)
+    protected override void OnClosed(EventArgs e)
     {
-        Point prevPoint = new Point(0, 0);
-        foreach (MetaPoint p in _robotViewModel.RecordedMetaPoints.Points)
-        {
-            canvas.DrawCircle((float)p.MousePoint.X, (float)p.MousePoint.Y, 4, SkiaColors.MouseRecordingPaint);
-            if (prevPoint != new Point(0, 0))
-            {
-                canvas.DrawLine((float)prevPoint.X, (float)prevPoint.Y, (float)p.MousePoint.X, (float)p.MousePoint.Y, SkiaColors.PathPaint);
-            }
-
-            prevPoint = p.MousePoint;
-        }
-
-        if (_robotViewModel.IsShowingDetails)
-        {
-            // TODO: draw the locked joints in a different color
-            _robotViewModel.UpperArmSegment.Draw(canvas, SkiaColors.UpperArmPaint, SkiaColors.JointPaint, _robotViewModel.IsShoulderLocked);
-            _robotViewModel.ForearmSegment.Draw(canvas,  SkiaColors.ForearmPaint,  SkiaColors.JointPaint, _robotViewModel.IsElbowLocked);
-            _robotViewModel.EffectorSegment.Draw(canvas, SkiaColors.EffectorPaint, SkiaColors.JointPaint, _robotViewModel.IsWristLocked, _robotViewModel.IsEffectorLocked);
-        }
-
-        MousePosTextBlock.Text = $"Mouse : X = {_mousePointOld.X:.00},   Y = {_mousePointOld.Y:.00}";
-        GripPosTextBlock.Text = $"Grip : X = {_robotViewModel.EffectorSegment.PointB.X:.00},   Y = {_robotViewModel.EffectorSegment.PointB.Y:.00}";
-        DrawScale(canvas, rc);
-    }
-
-    /// <summary>
-    ///  Draw 10 cm scale in the lower right corner knowing that 1 px = 1mm
-    /// </summary>
-    /// <param name="canvas">canvas to draw in</param>
-    /// <param name="rc">rect of the canvas</param>
-    private void DrawScale(SKCanvas canvas, Rect rc)
-    {
-        // Draw a 10 cm scale in the lower right corner knowing that 1 px = 1mm
-        var scale = 10; // 10 cm
-        var scaleLength = scale * 10; // 100 mm
-        var scaleHeight = 10; // 10 mm
-        var scaleStart = new Point((rc.Width / 4) - scaleLength, (rc.Height / 2) - scaleHeight - 100);
-        var scaleEnd = new Point(rc.Width / 4, (rc.Height / 2) - 100);
-        canvas.DrawLine((float)scaleStart.X, (float)scaleEnd.Y - 5, (float)scaleEnd.X, (float)scaleEnd.Y - 5, SkiaColors.EffectorPaint);
-
-        // Draw ticks on the scale every 1 cm
-        for (int i = 0; i <= scale; i++)
-        {
-            var markStart = new Point(scaleStart.X + (i * 10), scaleStart.Y);
-            var markEnd = new Point(markStart.X, markStart.Y + scaleHeight);
-            canvas.DrawLine((float)markStart.X, (float)markStart.Y, (float)markEnd.X, (float)markEnd.Y, SkiaColors.EffectorPaint);
-        }
-
-        // Use the new overload: DrawText(string text, float x, float y, SKTextAlign textAlign, SKFont font, SKPaint paint)
-        // We'll use SKTextAlign.Left and a default font from the paint
-        var font = new SKFont();
-        canvas.DrawText($"{scale} cm", (float)scaleStart.X + 25, (float)scaleStart.Y + 26, SKTextAlign.Left, font, SkiaColors.PathPaint);
-    }
-
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        // Close the web server
-        //_host.Dispose();
-        base.OnClosing(e);
+        _robotViewModel.Refresh -= ArmView_Refresh;
+        _perspectiveRenderer.Dispose();
+        base.OnClosed(e);
     }
 }
