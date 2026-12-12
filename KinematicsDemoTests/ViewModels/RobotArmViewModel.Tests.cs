@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using KinematicsDemo.Models;
 using KinematicsDemo.Services;
 using KinematicsDemo.Services.MessageBoxService;
@@ -291,7 +292,7 @@ public class RobotArmViewModelTests
 
         await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
 
-        Assert.IsTrue(frames > 2);
+        Assert.IsTrue(frames >= 1, "Playback must emit a pose even if delayed callbacks skip intermediate frames.");
         Assert.AreEqual(last.ShoulderAngle, previous[0], 0.000001);
         Assert.AreEqual(last.ElbowAngle, previous[1], 0.000001);
         Assert.AreEqual(last.WristAngle, previous[2], 0.000001);
@@ -339,17 +340,24 @@ public class RobotArmViewModelTests
     public async Task PlayRecording_StopEndsPlaybackWithoutApplyingFinalPose()
     {
         AddJointRecording();
+        var clock = new PlaybackTestClock();
+        _robotArmViewModel.PlaybackTimeProvider = clock;
         int frames = 0;
         _robotArmViewModel.Refresh += (_, args) =>
         {
             if (args.Point == null) return;
             frames++;
+            Assert.AreEqual(.5, args.Point.ShoulderAngle, 1e-9,
+                "Stop must be exercised on a known non-final pose.");
             _robotArmViewModel.StopPlayCommand.Execute(null);
         };
-        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        var playback = _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        clock.Advance(TimeSpan.FromMilliseconds(32));
+        await playback.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromHours(1));
         Assert.AreEqual(1, frames);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
-        Assert.IsTrue(_robotArmViewModel.UpperArmSegment.RelativeAngle < 10);
+        Assert.AreEqual(.5, _robotArmViewModel.UpperArmSegment.RelativeAngle, 1e-9);
     }
 
     [TestMethod]
@@ -448,7 +456,7 @@ public class RobotArmViewModelTests
 
         await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
 
-        Assert.IsTrue(frames > 10);
+        Assert.IsTrue(frames >= 1, "Playback must emit a pose even if delayed callbacks skip intermediate frames.");
         Assert.IsTrue(KUtils.GetDistanceBetweenTwoPoints(corners[^1], _robotArmViewModel.EffectorSegment.PointB) <= 1);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
     }
@@ -478,41 +486,38 @@ public class RobotArmViewModelTests
     }
 
     [TestMethod]
-    public async Task PlayRecording_EmitsMultipleAnimationFrames()
+    [DataRow(16, 3)]
+    [DataRow(10000, 1)]
+    public async Task PlayRecording_EmitsPosesForRegularAndDelayedCallbacks(int tickMilliseconds, int expectedFrames)
     {
-        var frameCount = 0;
+        AddJointRecording();
+        var clock = new PlaybackTestClock();
+        _robotArmViewModel.PlaybackTimeProvider = clock;
+        var observed = Channel.CreateUnbounded<MetaPoint>();
+        int frameCount = 0;
         _robotArmViewModel.Refresh += (_, args) =>
         {
-            if (args is RefreshDrawingEventArgs { Point: not null })
-            {
-                frameCount++;
-            }
+            if (args.Point is not { } point) return;
+            frameCount++;
+            observed.Writer.TryWrite(point);
         };
-        _robotArmViewModel.RecordedMetaPoints.Add(new MetaPoint(
-            new System.Windows.Point(500, 0),
-            1,
-            JointsLocks.None,
-            0,
-            0,
-            0,
-            0,
-            0,
-            new System.Windows.Point(500, 0)));
-        _robotArmViewModel.RecordedMetaPoints.Add(new MetaPoint(
-            new System.Windows.Point(520, 0),
-            1,
-            JointsLocks.None,
-            10,
-            20,
-            30,
-            0,
-            0,
-            new System.Windows.Point(520, 0)));
 
-        _robotArmViewModel.PlayCommand.Execute(null);
-        await _robotArmViewModel.PlayCommand.ExecutionTask!;
+        var playback = _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        for (int i = 0; i < expectedFrames; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(tickMilliseconds));
+            var point = await observed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            if (tickMilliseconds == 16)
+            {
+                Assert.IsTrue(point.ShoulderAngle < 10, "Regular ticks must expose intermediate poses.");
+            }
+        }
 
-        Assert.IsTrue(frameCount > 1, $"Expected multiple animation frames, but received {frameCount}.");
+        Assert.AreEqual(expectedFrames, frameCount);
+        if (!playback.IsCompleted) clock.Advance(TimeSpan.FromSeconds(10));
+        await playback.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(10, _robotArmViewModel.UpperArmSegment.RelativeAngle, 1e-9);
+        Assert.AreEqual(20, _robotArmViewModel.ArmHeightPosition, 1e-9);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
     }
 }

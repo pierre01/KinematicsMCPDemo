@@ -528,6 +528,7 @@
                         <TextBlock HorizontalAlignment="Right" Text="{Binding PlaybackSpeedMultiplier, StringFormat={}{0:0.00}×}" />
                     </DockPanel>
                     <Slider Minimum="0.25" Maximum="4" TickFrequency="0.25" IsSnapToTickEnabled="True"
+                            AutomationProperties.Name="Playback speed"
                             Value="{Binding PlaybackSpeedMultiplier, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                             ToolTip="Adjust playback speed, including while playing" />
                     <DockPanel>
