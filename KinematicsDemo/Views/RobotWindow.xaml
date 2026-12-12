@@ -279,13 +279,15 @@
         -->
         <Border
             x:Name="ControlPanel"
-            Margin="0,10,10,0"
+            Width="318"
+            Margin="0,10,10,10"
             HorizontalAlignment="Right"
-            VerticalAlignment="Top"
+            VerticalAlignment="Stretch"
             Background="White"
             BorderBrush="Black"
             BorderThickness="1,1,1,1"
             CornerRadius="8,8,8,8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Width="299" Orientation="Vertical">
                 <Border Margin="8,8,8,4" Padding="8" Background="#FFF5F8FA"
                         BorderBrush="#FFD5DEE3" BorderThickness="1" CornerRadius="4">
@@ -520,6 +522,20 @@
                         VerticalAlignment="Center"
                         IsChecked="{Binding IsMovingOnJointsDelta, Mode=TwoWay}" />
                 </StackPanel>
+                <StackPanel Margin="10,0,10,8">
+                    <DockPanel>
+                        <TextBlock Text="Playback speed" />
+                        <TextBlock HorizontalAlignment="Right" Text="{Binding PlaybackSpeedMultiplier, StringFormat={}{0:0.00}×}" />
+                    </DockPanel>
+                    <Slider Minimum="0.25" Maximum="4" TickFrequency="0.25" IsSnapToTickEnabled="True"
+                            Value="{Binding PlaybackSpeedMultiplier, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                            ToolTip="Adjust playback speed, including while playing" />
+                    <DockPanel>
+                        <TextBlock Text="0.25×" FontSize="11" />
+                        <TextBlock HorizontalAlignment="Right" Text="4×" FontSize="11" />
+                    </DockPanel>
+                    <Button Margin="0,6,0,0" Content="Stop playback" Command="{Binding StopPlayCommand}" IsEnabled="{Binding IsPlaying}" />
+                </StackPanel>
                 <Border
                     Margin="4,0,4,0"
                     Panel.ZIndex="-5"
@@ -586,6 +602,7 @@
                     </Grid>
                 </Border>
             </StackPanel>
+            </ScrollViewer>
         </Border>
     </Grid>
 </Window>

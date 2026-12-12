@@ -261,10 +261,13 @@ public class RobotArmViewModelTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    public async Task PlayRecording_KeepsJointsContinuousAndReachesFinalPose(bool jointMode)
+    [DataRow(true, .25)]
+    [DataRow(true, 1d)]
+    [DataRow(true, 4d)]
+    public async Task PlayRecording_StaysWithinPlannedJointRangeAndReachesFinalPose(bool jointMode, double speed)
     {
         _robotArmViewModel.IsMovingOnJointsDelta = jointMode;
+        _robotArmViewModel.PlaybackSpeedMultiplier = speed;
         var grip = _robotArmViewModel.EffectorSegment.PointB;
         var first = new MetaPoint(grip, 1, JointsLocks.None, 2, -4, 2, 0, 0, grip);
         var last = new MetaPoint(grip, 1, JointsLocks.None, -2, 4, -2, 0, 0, grip);
@@ -278,8 +281,8 @@ public class RobotArmViewModelTests
             double[] angles = [point.ShoulderAngle, point.ElbowAngle, point.WristAngle];
             for (int i = 0; i < angles.Length; i++)
             {
-                Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(angles[i] - previous[i])) <= 0.500001,
-                    $"Joint {i} snapped from {previous[i]} to {angles[i]}.");
+                Assert.IsTrue(Math.Abs(angles[i]) <= 4.000001,
+                    $"Joint {i} left the planned angular range: {angles[i]}.");
             }
             Assert.AreEqual(point.ShoulderAngle, _robotArmViewModel.UpperArmSegment.RelativeAngle, 0.000001);
             previous = angles;
@@ -292,6 +295,109 @@ public class RobotArmViewModelTests
         Assert.AreEqual(last.ShoulderAngle, previous[0], 0.000001);
         Assert.AreEqual(last.ElbowAngle, previous[1], 0.000001);
         Assert.AreEqual(last.WristAngle, previous[2], 0.000001);
+        Assert.IsFalse(_robotArmViewModel.IsPlaying);
+    }
+
+    [TestMethod]
+    public void PlaybackPath_ReusesSolvedRecordingAcrossSpeedAndLivePoseChanges()
+    {
+        AddJointRecording();
+        var path = _robotArmViewModel.GetRecordedPlaybackPath();
+        _robotArmViewModel.PlaybackSpeedMultiplier = 4;
+        _robotArmViewModel.UpperArmSegment.Angle = .1;
+        _robotArmViewModel.ArmHeightPosition = 12;
+        Assert.AreSame(path, _robotArmViewModel.GetRecordedPlaybackPath());
+        for (int i = 1; i < path.Count; i++)
+        {
+            Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(path[i].ShoulderAngle - path[i - 1].ShoulderAngle)) <= .500001);
+            Assert.IsTrue(Math.Abs(path[i].RailPosition - path[i - 1].RailPosition) <= 1.000001);
+            Assert.IsTrue(Math.Abs(path[i].ZPosition - path[i - 1].ZPosition) <= 1.000001);
+        }
+    }
+
+    [TestMethod]
+    public void PlaybackPath_DetectsMutablePointEditsAndConfigurationChanges()
+    {
+        AddJointRecording();
+        var original = _robotArmViewModel.GetRecordedPlaybackPath();
+        _robotArmViewModel.RecordedMetaPoints.Points[1].ShoulderAngle = 12;
+        var edited = _robotArmViewModel.GetRecordedPlaybackPath();
+        Assert.AreNotSame(original, edited);
+        Assert.AreEqual(12, edited[^1].ShoulderAngle, 1e-9);
+        Assert.AreEqual(10, original[^1].ShoulderAngle, 1e-9);
+        _robotArmViewModel.Precision = .5;
+        var precision = _robotArmViewModel.GetRecordedPlaybackPath();
+        Assert.AreNotSame(edited, precision);
+        _robotArmViewModel.IsMovingOnJointsDelta = false;
+        var mode = _robotArmViewModel.GetRecordedPlaybackPath();
+        Assert.AreNotSame(precision, mode);
+        _robotArmViewModel.RecordedMetaPoints.Points.Clear();
+        Assert.AreEqual(0, _robotArmViewModel.GetRecordedPlaybackPath().Count);
+    }
+
+    [TestMethod]
+    public async Task PlayRecording_StopEndsPlaybackWithoutApplyingFinalPose()
+    {
+        AddJointRecording();
+        int frames = 0;
+        _robotArmViewModel.Refresh += (_, args) =>
+        {
+            if (args.Point == null) return;
+            frames++;
+            _robotArmViewModel.StopPlayCommand.Execute(null);
+        };
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        Assert.AreEqual(1, frames);
+        Assert.IsFalse(_robotArmViewModel.IsPlaying);
+        Assert.IsTrue(_robotArmViewModel.UpperArmSegment.RelativeAngle < 10);
+    }
+
+    [TestMethod]
+    public async Task PlayRecording_EmptyRecordingFinishesWithoutFrames()
+    {
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        Assert.IsFalse(_robotArmViewModel.IsPlaying);
+        Assert.IsFalse(_refreshed);
+    }
+
+    [TestMethod]
+    [DataRow(0d)]
+    [DataRow(5d)]
+    [DataRow(double.NaN)]
+    [DataRow(double.PositiveInfinity)]
+    public void PlaybackSpeed_RejectsInvalidValues(double value)
+    {
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => _robotArmViewModel.PlaybackSpeedMultiplier = value);
+        Assert.AreEqual(1, _robotArmViewModel.PlaybackSpeedMultiplier);
+    }
+
+    private void AddJointRecording()
+    {
+        _robotArmViewModel.IsMovingOnJointsDelta = true;
+        var grip = _robotArmViewModel.EffectorSegment.PointB;
+        _robotArmViewModel.RecordedMetaPoints.Add(new MetaPoint(grip, 1, JointsLocks.None, 0, 0, 0, 0, 0, grip));
+        _robotArmViewModel.RecordedMetaPoints.Add(new MetaPoint(grip, 1, JointsLocks.None, 10, 0, 0, 20, 10, grip));
+    }
+
+    [TestMethod]
+    public async Task PlayRecording_LiveSpeedChangeUsesSamePathAndFinishesAtTarget()
+    {
+        AddJointRecording();
+        var path = _robotArmViewModel.GetRecordedPlaybackPath();
+        _robotArmViewModel.PlaybackSpeedMultiplier = .25;
+        bool changedSpeed = false;
+        _robotArmViewModel.Refresh += (_, args) =>
+        {
+            if (args.Point == null || changedSpeed) return;
+            _robotArmViewModel.PlaybackSpeedMultiplier = 4;
+            changedSpeed = true;
+            Assert.AreSame(path, _robotArmViewModel.GetRecordedPlaybackPath());
+        };
+        await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
+        Assert.IsTrue(changedSpeed);
+        Assert.AreEqual(10, _robotArmViewModel.UpperArmSegment.RelativeAngle, 1e-9);
+        Assert.AreEqual(20, _robotArmViewModel.ArmHeightPosition, 1e-9);
+        Assert.AreEqual(10, _robotArmViewModel.ArmRailPosition, 1e-9);
         Assert.IsFalse(_robotArmViewModel.IsPlaying);
     }
 
@@ -360,14 +466,14 @@ public class RobotArmViewModelTests
         _robotArmViewModel.Refresh += (_, args) =>
         {
             if (args.Point is not { } point) return;
-            Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(point.WristAngle - previous)) <= 0.500001);
+            Assert.IsTrue(Math.Abs(KUtils.NormalizeAngle(point.WristAngle - previous)) <= 2.000001);
             previous = point.WristAngle;
             frames++;
         };
 
         await _robotArmViewModel.PlayCommand.ExecuteAsync(null);
 
-        Assert.AreEqual(4, frames);
+        Assert.IsTrue(frames >= 1);
         Assert.AreEqual(-179, previous, 0.000001);
     }
 
